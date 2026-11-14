@@ -66,3 +66,10 @@
 - 개선(배포): 한도 초과 시 백오프 재시도(최대 2회), 부분 수집분 보존
 - 배운 점: 외부 API 한도는 문서값이 아니라 운영 관측으로 확정한다.
   당일 분봉만 제공되는 제약 때문에 "당일 안에 복구"가 운영 절차의 핵심이다
+
+  ## [2026-11-07] stop-vms.ps1 이 모든 VM 을 종료하지 못함 (Tools unknown)
+- 증상: 4대 모두 "VMware Tools 가 실행 중이 아님 (unknown)" 경고 후 종료 안 함
+- 원인: VM 에 open-vm-tools 미설치 → 정상 종료 요청을 받을 대상 없음
+- 해결: 4대에 open-vm-tools 설치, vmtoolsd enable --now, checkToolsState 로 running 확인
+- 의미: 스크립트가 강제 종료로 넘어가지 않고 멈춘 것은 의도한 안전장치 동작
+- 개선: 템플릿 VM 에 open-vm-tools 포함

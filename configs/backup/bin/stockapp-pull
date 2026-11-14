@@ -1,0 +1,118 @@
+#!/bin/bash
+# backup 서버: db, web 의 백업을 가져와(pull) 해시로 검증하고 장기 보관한다
+# 실행 계정: bkpull  (cron: /etc/cron.d/stockapp-pull, 매일 16:30)
+# 수동 실행: sudo -u bkpull /usr/local/bin/stockapp-pull
+# 로그:      journalctl -t stockapp-pull
+set -uo pipefail     # -e 는 쓰지 않는다: 한 서버가 실패해도 다른 서버는 계속 가져온다
+umask 027
+export PATH=/usr/local/bin:/usr/bin
+
+DEST=/backup/stockapp
+KEEP=30              # 역할별 최근 30개. "기간"이 아니라 "개수" 기준 (아래 설명)
+TAG=stockapp-pull
+TEXTFILE_DIR=/var/lib/node_exporter/textfile    # Step 6-2c. 폴더가 없으면 지표를 쓰지 않음
+ROLES=(db web)
+declare -A HOSTS=( [db]=192.168.20.12 [web]=192.168.20.11 )   # 관리망 주소 (authorized_keys 의 from= 과 맞춤)
+# BatchMode: 비밀번호나 "처음 보는 서버" 질문이 나오면 기다리지 않고 실패한다 (cron 에서 멈춰 있지 않게)
+SSH_CMD="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15"
+
+# systemd 로 실행하면 화면 출력이 이미 journal 로 가므로 logger 는 쓰지 않는다 (같은 줄 두 번 기록 방지)
+log() {
+    if [ -n "${JOURNAL_STREAM:-}" ]; then echo "$*"; else logger -t "$TAG" -- "$*"; echo "$*"; fi
+}
+
+[ "$(id -un)" = bkpull ] || { echo "bkpull 계정으로 실행하세요: sudo -u bkpull $0" >&2; exit 2; }
+
+exec 9>"$DEST/.pull.lock"
+flock -n 9 || { log "PULL_SKIPPED 이전 실행이 아직 진행 중"; exit 0; }
+shopt -s nullglob
+
+# 폴더 이름의 시각을 epoch 초로: db-20261109-160001 -> 1762671601
+backup_epoch() {
+    local n=${1##*/}
+    n=${n#*-}
+    local d=${n%-*} t=${n#*-}
+    date -d "$d ${t:0:2}:${t:2:2}:${t:4:2}" +%s
+}
+
+pull_role() {
+    local role=$1 host=${HOSTS[$1]} rc dir bad=0
+    mkdir -p "$DEST/$role"
+
+    # --delete 를 쓰지 않는다: 원본은 3개만 남기지만 여기에는 계속 쌓인다
+    # .tmp.* 는 원본에서 아직 만드는 중인 백업
+    rsync -a --exclude='.tmp.*' --timeout=120 -e "$SSH_CMD" \
+        "bkpull@$host:/var/backups/stockapp/" "$DEST/$role/"
+    rc=$?
+    # 24: 전송 도중 원본에서 파일이 사라짐 (원본의 보관 개수 정리와 겹친 경우). 나머지는 정상 전송됨
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 24 ]; then
+        log "PULL_FAILED role=$role host=$host rsync_exit=$rc"
+        return 1
+    fi
+
+    # 새로 들어온 백업만 해시 검증. rsync 는 기본적으로 크기와 수정 시각만 비교하므로
+    # 내용이 바뀌어도 크기와 시각이 같으면 알아채지 못한다 → 해시로 따로 확인
+    for dir in "$DEST/$role/$role"-*/; do
+        dir=${dir%/}
+        [ -e "$dir/.verified" ] && continue
+        if ( cd "$dir" && sha256sum --quiet --strict -c SHA256SUMS ); then
+            touch "$dir/.verified"
+        else
+            log "VERIFY_FAILED role=$role dir=${dir##*/}"
+            bad=1
+        fi
+    done
+
+    # 최근 KEEP 개만 보관. "30일 지난 것 삭제"였다면 백업이 끊긴 채 30일이 지나면
+    # 남은 백업까지 모두 지워진다. 개수 기준은 새 백업이 없으면 아무것도 지우지 않는다
+    printf '%s\n' "$DEST/$role/$role"-* | sort | head -n -"$KEEP" | xargs -r rm -rf --
+    return $bad
+}
+
+now=$(date +%s)
+fail=0
+declare -A OK TS SIZE COUNT
+
+for role in "${ROLES[@]}"; do
+    if pull_role "$role"; then OK[$role]=1; else OK[$role]=0; fail=1; fi
+
+    latest=$(printf '%s\n' "$DEST/$role/$role"-*/.verified | sort | tail -n 1)
+    if [ -n "$latest" ]; then
+        latest=${latest%/.verified}
+        TS[$role]=$(backup_epoch "$latest")
+        SIZE[$role]=$(du -sb "$latest" | cut -f1)
+        info="latest=${latest##*/} age_h=$(( (now - TS[$role]) / 3600 ))"
+    else
+        TS[$role]=0; SIZE[$role]=0
+        info="latest=없음"
+    fi
+    COUNT[$role]=$(printf '%s\n' "$DEST/$role/$role"-* | grep -c .)
+    log "PULL_SUMMARY role=$role ok=${OK[$role]} $info count=${COUNT[$role]}"
+done
+
+# Step 6-2c: node_exporter textfile collector 용 지표
+# 같은 이름의 지표는 한곳에 모아서 써야 한다 (Prometheus 텍스트 형식 규칙)
+if [ -d "$TEXTFILE_DIR" ] && [ -w "$TEXTFILE_DIR" ]; then
+    tmp=$(mktemp "$TEXTFILE_DIR/.stockapp_backup.XXXXXX")
+    {
+        echo "# HELP stockapp_backup_pull_success 마지막 가져오기와 검증 성공 여부 (1=성공)"
+        echo "# TYPE stockapp_backup_pull_success gauge"
+        for r in "${ROLES[@]}"; do echo "stockapp_backup_pull_success{role=\"$r\"} ${OK[$r]}"; done
+        echo "# HELP stockapp_backup_last_verified_timestamp_seconds 검증을 통과한 가장 최근 백업의 생성 시각"
+        echo "# TYPE stockapp_backup_last_verified_timestamp_seconds gauge"
+        for r in "${ROLES[@]}"; do echo "stockapp_backup_last_verified_timestamp_seconds{role=\"$r\"} ${TS[$r]}"; done
+        echo "# HELP stockapp_backup_latest_size_bytes 가장 최근 백업의 크기"
+        echo "# TYPE stockapp_backup_latest_size_bytes gauge"
+        for r in "${ROLES[@]}"; do echo "stockapp_backup_latest_size_bytes{role=\"$r\"} ${SIZE[$r]}"; done
+        echo "# HELP stockapp_backup_count 보관 중인 백업 개수"
+        echo "# TYPE stockapp_backup_count gauge"
+        for r in "${ROLES[@]}"; do echo "stockapp_backup_count{role=\"$r\"} ${COUNT[$r]}"; done
+        echo "# HELP stockapp_backup_pull_last_run_timestamp_seconds 가져오기 스크립트가 마지막으로 실행된 시각"
+        echo "# TYPE stockapp_backup_pull_last_run_timestamp_seconds gauge"
+        echo "stockapp_backup_pull_last_run_timestamp_seconds $now"
+    } > "$tmp"
+    chmod 644 "$tmp"
+    mv "$tmp" "$TEXTFILE_DIR/stockapp_backup.prom"   # 같은 폴더 안 mv = 반쪽 파일을 읽힐 일이 없음
+fi
+
+exit $fail

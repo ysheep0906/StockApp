@@ -1,0 +1,5 @@
+# stockapp 원본 백업: 매일 16:00 (장 마감 15:30, 누락 재수집 15:40 이후)
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+MAILTO=""
+0 16 * * * root /usr/local/sbin/stockapp-backup db

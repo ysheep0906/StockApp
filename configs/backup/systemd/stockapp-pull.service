@@ -1,0 +1,14 @@
+# backup 서버: db, web 의 백업을 가져와 검증하고 장기 보관
+# 수동: sudo systemctl start stockapp-pull.service
+[Unit]
+Description=stockapp 백업 가져오기 (db, web -> /backup)
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/backup
+
+[Service]
+Type=oneshot
+User=bkpull
+Group=bkpull
+ExecStart=/usr/local/bin/stockapp-pull
+Nice=10

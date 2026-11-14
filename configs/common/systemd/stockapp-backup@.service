@@ -1,0 +1,14 @@
+# stockapp 원본 백업 (db, web 공용 템플릿). %i = db | web
+# 실행: stockapp-backup@db.timer / stockapp-backup@web.timer
+# 수동: sudo systemctl start stockapp-backup@db.service
+[Unit]
+Description=stockapp 원본 백업 (%i)
+# db: 부팅 직후 따라잡기 실행 때 MariaDB 가 뜬 뒤에 시작
+# web 에는 mariadb.service 가 없지만 After= 는 순서만 지정하므로 무해
+After=mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/stockapp-backup %i
+Nice=10
+IOSchedulingClass=idle

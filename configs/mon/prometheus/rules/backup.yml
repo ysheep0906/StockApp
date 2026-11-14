@@ -1,0 +1,36 @@
+# 백업 감시 규칙 (지표: backup 서버의 stockapp-pull 이 textfile collector 로 내보냄)
+# 위치: mon /etc/prometheus/rules/backup.yml
+groups:
+  - name: backup
+    rules:
+      # 가장 중요: "검증을 통과한 최근 백업"이 오래됨 → 백업이 안 돌았거나, 돌았는데 못 가져왔거나, 검증 실패
+      # 부팅 직후에는 가져오기가 15분 뒤에 돌므로 for: 30m 으로 여유를 둔다
+      - alert: BackupTooOld
+        expr: time() - stockapp_backup_last_verified_timestamp_seconds > 26 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.role }} 백업이 {{ $value | humanizeDuration }} 동안 갱신되지 않음"
+          description: "원본 서버: systemctl list-timers 'stockapp-backup*', journalctl -u stockapp-backup@{{ $labels.role }} / backup 서버: journalctl -u stockapp-pull"
+
+      # 가져오기 또는 해시 검증 실패
+      - alert: BackupPullFailed
+        expr: stockapp_backup_pull_success == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.role }} 백업 가져오기 또는 검증 실패"
+          description: "backup 서버에서 journalctl -u stockapp-pull -n 20 (PULL_FAILED / VERIFY_FAILED 확인)"
+
+      # 지표 자체가 없음: 가져오기 스크립트가 한 번도 안 돌았거나, textfile 설정이 깨짐
+      # (이 경보가 없으면 지표가 사라졌을 때 위 경보들이 조용히 꺼진다)
+      - alert: BackupMetricMissing
+        expr: absent(stockapp_backup_last_verified_timestamp_seconds{role="db"}) or absent(stockapp_backup_last_verified_timestamp_seconds{role="web"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "백업 감시 지표가 수집되지 않음"
+          description: "backup 서버: ls -l /var/lib/node_exporter/textfile, curl -s localhost:9100/metrics | grep stockapp_backup"

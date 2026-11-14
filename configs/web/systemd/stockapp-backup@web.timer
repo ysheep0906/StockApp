@@ -1,0 +1,12 @@
+# web 백업: 매일 16:05 (db 백업 다음)
+# Persistent: 16:05 에 꺼져 있었으면 다음 부팅 때 바로 실행 (cron 은 놓친 작업을 실행하지 않음)
+[Unit]
+Description=stockapp web 설정 백업 타이머
+
+[Timer]
+OnCalendar=*-*-* 16:05:00
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

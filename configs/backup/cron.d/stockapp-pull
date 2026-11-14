@@ -1,0 +1,5 @@
+# backup 서버: 원본 백업 가져오기 (db 16:00, web 16:05 백업 이후)
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin
+MAILTO=""
+30 16 * * * bkpull /usr/local/bin/stockapp-pull

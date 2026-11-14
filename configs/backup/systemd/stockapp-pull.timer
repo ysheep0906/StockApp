@@ -1,0 +1,13 @@
+# 매일 16:30 + 부팅할 때마다 15분 뒤
+# 부팅 15분 뒤: 원본 서버들이 부팅 직후 따라잡기 백업을 끝낸 뒤에 가져가도록 시간을 둠
+# 이미 받은 백업은 다시 받지 않으므로 여러 번 실행돼도 무해
+[Unit]
+Description=stockapp 백업 가져오기 타이머
+
+[Timer]
+OnCalendar=*-*-* 16:30:00
+OnBootSec=15min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
