@@ -142,9 +142,9 @@ flowchart LR
 - 2026-12-03 API 키 만료로 공시 요약이 8일간 실패한 사고 → "Claude API 키" 점검 항목 추가 (토큰을 쓰지 않는 모델 목록 조회로 확인). 가짜 키로 재현 시 다음 날 아침 보고서 맨 위에 🚨로 표시
 - 실행 계정 분리(opscheck), systemd 격리 적용 (`systemd-analyze security` 7.8 EXPOSED → **1.2 OK**)
 
-| 평소 보고서 | API 키 만료 재현 (가짜 키) |
-|---|---|
-| ![일일 보고서](images/07-daily-report.png) | ![API 키 만료 재현](images/07-api-key-failure.png) |
+| 평소 보고서 
+|---|
+| ![일일 보고서](images/07-daily-report.png) 
 
 ### 7-2. 장애 분석 결과
 
