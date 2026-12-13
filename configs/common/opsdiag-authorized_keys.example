@@ -1,0 +1,1 @@
+restrict,from="192.168.20.13",command="sudo -n /usr/local/sbin/incident-collect" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMLJ3HIUK7P7Lmljhz1TG/9BHMWVQ1CsUexUFDour/v4 opscheck@mon
