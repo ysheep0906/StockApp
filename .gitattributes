@@ -4,3 +4,7 @@
 *.service text eol=lf
 *.timer   text eol=lf
 *.conf    text eol=lf
+configs/**/bin/* text eol=lf
+configs/**/systemd/* text eol=lf
+configs/common/sudoers.d/* text eol=lf
+*.sh text eol=lf
