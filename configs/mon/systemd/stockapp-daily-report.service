@@ -1,0 +1,52 @@
+# mon: 일일 점검 보고서 (규칙 점검 + Claude 요약 → Discord 보고서 채널)
+# 수동 실행: sudo systemctl start stockapp-daily-report.service
+# 로그:      journalctl -u stockapp-daily-report -n 20
+[Unit]
+Description=stockapp 일일 점검 보고서
+Wants=network-online.target
+After=network-online.target prometheus.service
+
+[Service]
+Type=oneshot
+User=opscheck
+Group=opscheck
+EnvironmentFile=/etc/stockapp-ops/ops.env
+StateDirectory=stockapp-ops
+# 부팅 직후(밀린 실행)에는 Prometheus 에 데이터가 거의 없어 서버가 "다운"으로 보인다
+# 부팅 후 10분이 지날 때까지 기다린 뒤 점검한다 (평소 08:30 실행에는 영향 없음)
+ExecStartPre=/bin/sh -c 'while [ "$(cut -d. -f1 /proc/uptime)" -lt 600 ]; do sleep 10; done'
+ExecStart=/usr/local/bin/stockapp-daily-report
+TimeoutStartSec=15min
+
+# 격리: 이 작업은 Prometheus 와 외부 API 를 읽고, 사용량 기록만 쓴다
+# 점검: systemd-analyze security stockapp-daily-report.service
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# 파일시스템: 전부 읽기 전용, 쓸 수 있는 곳은 StateDirectory(/var/lib/stockapp-ops)뿐
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+# 커널과 시스템 설정 변경 금지
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# 프로세스 동작 제한
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+# 네트워크는 IPv4/IPv6 와 로컬 소켓만 (Prometheus, Claude API, Discord)
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# 시스템 호출은 일반 서비스에 필요한 것만
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

@@ -1,0 +1,247 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""stockapp 일일 점검 (Step 7-2): 지표를 모아 규칙으로 판정한다. AI 는 쓰지 않는다.
+
+실행 위치: mon (Prometheus 가 있는 서버), 실행 계정: opscheck
+  sudo -u opscheck /usr/local/bin/stockapp-daily-check --text   # 사람이 읽는 형식
+  sudo -u opscheck /usr/local/bin/stockapp-daily-check          # JSON (7-3 에서 AI 입력으로 사용)
+
+판정 원칙
+  - 정상 / 주의 / 위험 은 아래 기준값으로만 정한다 (같은 입력 = 항상 같은 판정)
+  - 데이터가 없으면 "확인불가" (주의로 취급). 쿼리가 틀려서 빈 결과가 나와도 정상으로 보지 않는다
+  - Python 표준 라이브러리만 사용 (Rocky 9 기본 python3 로 실행, 별도 설치 없음)
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+PROM = "http://localhost:9090"
+
+# 기준값 (docs/runbook.md 의 운영 기준과 맞춘다)
+DISK_WARN, DISK_CRIT = 80, 90            # 사용률 %
+MEM_WARN, MEM_CRIT = 15, 5               # 여유 메모리 % (이 값 "미만"이면)
+PROBE_SLOW_SEC = 0.5                     # 웹 응답 시간
+BACKUP_WARN_H, BACKUP_CRIT_H = 26, 50    # 검증된 최근 백업의 나이
+
+# Prometheus instance 라벨 → 서버 이름 (포트는 떼고 비교)
+NAMES = {
+    "192.168.10.11": "web", "192.168.10.12": "db",
+    "192.168.10.13": "mon", "192.168.10.14": "backup",
+    "localhost": "mon", "127.0.0.1": "mon",
+}
+
+OK, WARN, CRIT, UNKNOWN = "정상", "주의", "위험", "확인불가"
+RANK = {OK: 0, UNKNOWN: 1, WARN: 1, CRIT: 2}
+
+
+def host(labels):
+    inst = labels.get("instance", "?")
+    # blackbox 대상처럼 URL 이면 그대로, host:port 면 host 만
+    if "://" not in inst:
+        inst = inst.rsplit(":", 1)[0]
+    return NAMES.get(inst, inst)
+
+
+def query(expr):
+    """Prometheus 즉시 쿼리. 실패하면 None (= 확인불가), 결과 없음이면 []"""
+    url = PROM + "/api/v1/query?" + urllib.parse.urlencode({"query": expr})
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            body = json.load(r)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return None, type(e).__name__
+    if body.get("status") != "success":
+        return None, body.get("error", "쿼리 실패")
+    return [(s["metric"], float(s["value"][1])) for s in body["data"]["result"]], None
+
+
+def item(name, status, summary, details=None):
+    return {"name": name, "status": status, "summary": summary, "details": details or []}
+
+
+def unknown(name, why):
+    return item(name, UNKNOWN, "데이터 없음: " + why)
+
+
+def check_up():
+    rows, err = query("up")
+    if rows is None:
+        return unknown("서버 수집 상태", err)
+    if not rows:
+        return unknown("서버 수집 상태", "up 지표 없음")
+    down = sorted({f'{host(m)}({m.get("job", "?")})' for m, v in rows if v < 1})
+    if down:
+        return item("서버 수집 상태", CRIT, f"수집 실패 {len(down)}개", down)
+    return item("서버 수집 상태", OK, f"수집 대상 {len(rows)}개 모두 정상")
+
+
+def check_disk():
+    expr = ('100 * (1 - node_filesystem_avail_bytes{fstype=~"xfs|ext4"}'
+            ' / node_filesystem_size_bytes{fstype=~"xfs|ext4"})')
+    rows, err = query(expr)
+    if rows is None or not rows:
+        return unknown("디스크 사용률", err or "node_filesystem 지표 없음")
+    details, worst = [], OK
+    for m, v in sorted(rows, key=lambda r: -r[1]):
+        st = CRIT if v >= DISK_CRIT else WARN if v >= DISK_WARN else OK
+        if RANK[st] > RANK[worst]:
+            worst = st
+        details.append(f'{host(m)} {m.get("mountpoint", "?")} {v:.0f}%' + ("" if st == OK else f" ({st})"))
+    top = details[0]
+    return item("디스크 사용률", worst, f"가장 높은 곳: {top}", details)
+
+
+def check_memory():
+    rows, err = query("100 * node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes")
+    if rows is None or not rows:
+        return unknown("메모리 여유", err or "node_memory 지표 없음")
+    details, worst = [], OK
+    for m, v in sorted(rows, key=lambda r: r[1]):
+        st = CRIT if v < MEM_CRIT else WARN if v < MEM_WARN else OK
+        if RANK[st] > RANK[worst]:
+            worst = st
+        details.append(f"{host(m)} 여유 {v:.0f}%" + ("" if st == OK else f" ({st})"))
+    return item("메모리 여유", worst, f"가장 적은 곳: {details[0]}", details)
+
+
+def check_failed_units():
+    rows, err = query('node_systemd_unit_state{state="failed"} == 1')
+    if rows is None:
+        return unknown("실패한 서비스", err)
+    # 결과 없음이 정상인 쿼리: systemd 수집기 자체가 켜져 있는지 따로 확인
+    probe, _ = query('count(node_systemd_unit_state)')
+    if not probe:
+        return unknown("실패한 서비스", "node_systemd_unit_state 지표 없음 (--collector.systemd 확인)")
+    if rows:
+        names = sorted(f'{host(m)} {m.get("name", "?")}' for m, _ in rows)
+        return item("실패한 서비스", CRIT, f"{len(names)}개 실패 상태", names)
+    return item("실패한 서비스", OK, "없음")
+
+
+def check_web():
+    rows, err = query("probe_success")
+    if rows is None or not rows:
+        return unknown("웹 서비스 응답", err or "probe_success 지표 없음")
+    dur, _ = query("probe_duration_seconds")
+    durmap = {m.get("instance"): v for m, v in (dur or [])}
+    details, worst = [], OK
+    for m, v in rows:
+        inst = m.get("instance", "?")
+        d = durmap.get(inst)
+        if v < 1:
+            st, msg = CRIT, "실패"
+        elif d is not None and d >= PROBE_SLOW_SEC:
+            st, msg = WARN, f"느림 {d * 1000:.0f}ms"
+        else:
+            st, msg = OK, f"{d * 1000:.0f}ms" if d is not None else "성공"
+        if RANK[st] > RANK[worst]:
+            worst = st
+        details.append(f"{inst} {msg}")
+    return item("웹 서비스 응답", worst, details[0] if len(details) == 1 else f"{len(details)}개 대상", details)
+
+
+def check_backup():
+    age, err = query("(time() - stockapp_backup_last_verified_timestamp_seconds) / 3600")
+    if age is None or not age:
+        return unknown("백업", err or "stockapp_backup 지표 없음 (Step 6-2c)")
+    pull, _ = query("stockapp_backup_pull_success")
+    pullmap = {m.get("role"): v for m, v in (pull or [])}
+    details, worst = [], OK
+    for m, h in sorted(age, key=lambda r: r[0].get("role", "")):
+        role = m.get("role", "?")
+        st = CRIT if h > BACKUP_CRIT_H else WARN if h > BACKUP_WARN_H else OK
+        if pullmap.get(role, 1) < 1:
+            st = CRIT
+        if RANK[st] > RANK[worst]:
+            worst = st
+        note = " 가져오기/검증 실패" if pullmap.get(role, 1) < 1 else ""
+        details.append(f"{role} 최근 백업 {h:.0f}시간 전{note}" + ("" if st == OK else f" ({st})"))
+    return item("백업", worst, ", ".join(details), details)
+
+
+def check_alerts():
+    now, err = query('ALERTS{alertstate="firing"}')
+    if now is None:
+        return unknown("경보", err)
+    past, _ = query('max_over_time(ALERTS{alertstate="firing"}[24h])')
+    firing = sorted({f'{m.get("alertname")}({host(m)})' for m, _ in now})
+    resolved = sorted({f'{m.get("alertname")}({host(m)})' for m, _ in (past or [])} - set(firing))
+    details = [f"발생 중: {a}" for a in firing] + [f"24시간 안에 발생 후 해결: {a}" for a in resolved]
+    if firing:
+        return item("경보", CRIT, f"발생 중 {len(firing)}건", details)
+    if resolved:
+        return item("경보", WARN, f"지난 24시간 {len(resolved)}건 (모두 해결)", details)
+    return item("경보", OK, "지난 24시간 없음")
+
+
+def check_claude_key():
+    key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not key:
+        return unknown("Claude API 키", "환경 변수 없음")
+    # 모델 목록 조회: 토큰을 쓰지 않고 키가 유효한지만 확인
+    req = urllib.request.Request("https://api.anthropic.com/v1/models",
+                                 headers={"x-api-key": key, "anthropic-version": "2023-06-01"})
+    try:
+        with urllib.request.urlopen(req, timeout=10):
+            return item("Claude API 키", OK, "유효")
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return item("Claude API 키", CRIT, f"인증 실패 (HTTP {e.code}): 키 만료 또는 폐기")
+        return item("Claude API 키", UNKNOWN, f"확인 실패 (HTTP {e.code})")
+    except (urllib.error.URLError, OSError) as e:
+        # 예외 메시지는 남기지 않는다 (요청 정보가 섞일 수 있음)
+        return item("Claude API 키", UNKNOWN, f"연결 실패 ({type(e).__name__})")
+
+
+CHECKS = [check_up, check_disk, check_memory, check_failed_units,
+          check_web, check_backup, check_alerts, check_claude_key]
+
+
+def run():
+    items = []
+    for fn in CHECKS:
+        try:
+            items.append(fn())
+        except Exception as e:  # 점검 하나의 버그가 보고서 전체를 막지 않게
+            items.append(unknown(fn.__name__, f"점검 코드 오류 {type(e).__name__}"))
+    overall = max((i["status"] for i in items), key=lambda s: RANK[s])
+    if overall == UNKNOWN:
+        overall = WARN
+    return {
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "overall": overall,
+        "counts": {s: sum(i["status"] == s for i in items) for s in (CRIT, WARN, UNKNOWN, OK)},
+        "items": items,
+    }
+
+
+def to_text(r):
+    mark = {OK: "✅", WARN: "⚠️", CRIT: "🚨", UNKNOWN: "❔"}
+    out = [f"[stockapp 일일 점검] {r['checked_at']}  종합: {mark[r['overall']]} {r['overall']}"]
+    for i in sorted(r["items"], key=lambda i: -RANK[i["status"]]):
+        out.append(f"{mark[i['status']]} {i['name']}: {i['summary']}")
+        if i["status"] != OK:
+            out += [f"    - {d}" for d in i["details"]]
+    return "\n".join(out)
+
+
+def main():
+    global PROM
+    ap = argparse.ArgumentParser(description="stockapp 일일 점검 (규칙 판정, AI 없음)")
+    ap.add_argument("--text", action="store_true", help="사람이 읽는 형식으로 출력")
+    ap.add_argument("--prom", default=PROM, help="Prometheus 주소 (시험용: 없는 주소로 '확인불가' 판정 확인)")
+    args = ap.parse_args()
+    PROM = args.prom
+    r = run()
+    print(to_text(r) if args.text else json.dumps(r, ensure_ascii=False, indent=2))
+    # 종료 코드: 0 정상, 1 주의/확인불가, 2 위험 (7-3 에서 사용)
+    sys.exit({OK: 0, WARN: 1, CRIT: 2}[r["overall"]])
+
+
+if __name__ == "__main__":
+    main()
