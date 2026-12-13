@@ -74,7 +74,56 @@ backup_web() {
     } > "$TMP/release.txt"
 }
 
+# 서버를 통째로 다시 만들 때 필요한 시스템 구성 (Step 6-3c)
+# 6-3b 복구 시험에서 "백업에 없어서 기억과 문서에 의존한 것"을 채운다
+backup_system() {
+    local p
+    local -a want=(
+        etc/hostname etc/hosts etc/fstab etc/chrony.conf etc/selinux/config
+        etc/NetworkManager/system-connections   # 고정 IP 설정
+        etc/firewalld                           # 방화벽 존과 규칙
+        etc/lvm/backup                          # LVM 구성 (vgcfgrestore 로 되살릴 수 있는 메타데이터)
+        etc/ssh/sshd_config.d etc/sudoers.d
+        etc/systemd/system                      # 직접 만든 유닛, 드롭인, 켜 둔 유닛(심볼릭 링크)
+        home/bkpull/.ssh/authorized_keys        # backup 서버의 공개키와 접속 제한
+    )
+    local -a have=()
+    for p in "${want[@]}"; do [ -e "/$p" ] && have+=("$p"); done
+    # /usr/local 의 직접 작성한 스크립트 (node_exporter 같은 큰 실행 파일은 다시 내려받으면 되므로 제외)
+    while IFS= read -r p; do have+=("$p"); done \
+        < <(cd / && find usr/local/bin usr/local/sbin -maxdepth 1 -type f -size -512k 2>/dev/null)
+    ( cd / && tar -czf "$TMP/system.tar.gz" -- "${have[@]}" ) || fail "시스템 구성 묶기 실패"
+
+    # 파일로는 남지 않는 상태: 명령 결과를 텍스트로 (복구할 때 "원래 어땠는지" 보는 용도)
+    section() { echo "### $1"; shift; "$@" 2>&1 || echo "(명령 실패: $?)"; echo; }
+    {
+        section "OS"                 cat /etc/redhat-release
+        section "네트워크"           ip -br addr
+        section "라우팅"             ip route
+        section "디스크"             lsblk -f
+        section "LVM"                lvs -o lv_name,vg_name,lv_size,devices
+        section "VG 여유"            vgs
+        section "파일시스템"         df -hT -x tmpfs -x devtmpfs
+        section "방화벽 활성 존"     firewall-cmd --get-active-zones
+        for z in $(firewall-cmd --get-active-zones 2>/dev/null | grep -v '^ '); do
+            section "방화벽 존 $z"   firewall-cmd --list-all --zone="$z"
+        done
+        section "SELinux"            getenforce
+        if command -v semanage >/dev/null; then
+            section "SELinux 로컬 변경 (semanage import 로 복원 가능)" semanage export
+        else
+            section "SELinux boolean (켜진 것)" bash -c "getsebool -a | grep ' on$'"
+        fi
+        section "DNF 모듈"           dnf -q module list --enabled
+        section "켜 둔 서비스"       systemctl list-unit-files --state=enabled --no-pager
+        section "타이머"             systemctl list-timers --all --no-pager
+    } > "$TMP/system-info.txt"
+    # 설치 패키지 이름 목록: 재구축할 때 dnf install 의 기준
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$TMP/packages.txt" || fail "패키지 목록 저장 실패"
+}
+
 "backup_$ROLE"
+backup_system
 
 # 전송 후 손상 여부를 확인할 수 있도록 해시 기록 (Step 6-2 에서 사용)
 ( cd "$TMP" && sha256sum -- * > SHA256SUMS )
