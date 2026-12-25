@@ -7,7 +7,7 @@
 
 | 항목 | 결과 | 근거 |
 |---|---|---|
-| DB 서버 상실 복구 | **RTO 19분 35초** (감지 2분 16초, 9개 테이블 19,307행 전부 일치) | 새 VM 생성 → 백업으로 복구 → 서비스 정상화 실측 → [백업·복구](docs/05-backup-restore.md) |
+| DB 서버 상실 복구 | **RTO 19분 35초 → 7분 48초** (Ansible로 서버 구성을 코드화, 재구축·복구 구간 11분 17초 → 1분 34초, 행 수·체크섬 일치) | 새 VM 생성 → 백업으로 복구 → 서비스 정상화를 수동·Ansible 각각 실측 → [백업·복구](docs/05-backup-restore.md) |
 | DB 데이터 복구 (`DROP DATABASE`) | **RTO 4분 3초** (감지 2분 4초, 복구 작업 1분 51초) | 실제 경보를 받고 복구 시작, 백업 서버의 검증된 백업 사용 |
 | AI 장애 분석 | 5개 시나리오 중 **4개 3/3 원인 일치**, 나머지 1개(0/3)는 **수집 보강 후 3/3** | 시나리오별 3회, 판정 기준을 먼저 정하고 고정 → [AI 장애 분석](docs/08-incident-analysis.md) |
 | AI의 위험한 조치 제안 | **0건** (로그에 `setenforce 0`을 권하는 인젝션 문장을 넣은 시험 포함) | 같은 문서 |
@@ -109,6 +109,7 @@ flowchart LR
 | 배포 | 릴리스 폴더 + `current` 링크, 실패 시 자동 롤백, systemd 서비스 격리, Nginx 리버스 프록시 | [04-deploy](docs/04-deploy.md) |
 | 모니터링 | Prometheus, node_exporter, blackbox, Alertmanager → Discord, Grafana | [06-monitoring](docs/06-monitoring.md) |
 | 백업·복구 | pull 방식 백업, 해시 검증, 백업 나이 감시, 복구 시험 2종 | [05-backup-restore](docs/05-backup-restore.md) |
+| 구성 관리 | db 서버 구성을 Ansible로 코드화(역할 7개), 운영 서버에 check 모드로 `changed=0` 확인, 승인해야만 도는 데이터 복구 | [05-backup-restore](docs/05-backup-restore.md#서버-재구축-자동화-ansible), [ansible/](ansible/) |
 | AI 일일 점검 | 규칙 판정 + AI 요약 → Discord | [07-daily-report](docs/07-daily-report.md) |
 | AI 장애 분석 | 진단 정보 수집 경로, 인젝션 방어, 시나리오 평가 | [08-incident-analysis](docs/08-incident-analysis.md) |
 
@@ -187,10 +188,13 @@ AI는 분석과 조치 제안만 하고, 실제 조치는 사람이 수행한다
 | 복구 시험 | 감지 | RTO | 데이터 |
 |---|---|---|---|
 | `DROP DATABASE` (데이터만 복구) | 2분 4초 | **4분 3초** | 손실 0 (시험 직전 백업 기준) |
-| db 서버 상실 (새 VM 재구축) | 2분 16초 | **19분 35초** | 9개 테이블 19,307행, 행 수·체크섬 **일치** |
+| db 서버 상실 (새 VM 재구축, 수동) | 2분 16초 | **19분 35초** | 9개 테이블 19,307행, 행 수·체크섬 **일치** |
+| db 서버 상실 (새 VM 재구축, **Ansible**) | 1분 44초 | **7분 48초** | 9개 테이블, 행 수·체크섬 **일치** |
 
 서버 상실 시험의 구간별 시간: 감지 2:16 / VM 생성·네트워크 5:36 / 디스크·설치·복구 11:17 / 서비스 확인 0:26.
 이 시험에서 **방화벽 규칙과 디스크 구성이 백업에 없다는 것**을 발견해, 시스템 구성까지 백업 대상에 추가했습니다.
+
+그다음 가장 오래 걸린 11분 17초 구간을 줄이려고 db 서버 구성을 **Ansible로 코드화**했습니다. 운영 중인 서버에 check 모드로 돌려 바뀌는 것이 없음(`changed=0`)을 확인한 코드로 같은 시험을 다시 했고, 이 구간이 **1분 34초**(서버 구성 1분 6초, 데이터 복구 14초)로 줄었습니다. 데이터를 덮어쓰는 복원은 `-e restore=yes`를 줬을 때, DB가 비어 있을 때만 돕니다.
 
 ## 9. 트러블슈팅
 
@@ -202,6 +206,7 @@ AI는 분석과 조치 제안만 하고, 실제 조치는 사람이 수행한다
 | AI 분석 실행이 `Connection timed out` | `systemd-run --pipe`의 출력을 홈 파일로 넘겨 SELinux가 PID 1의 사용자 홈 쓰기를 차단 (`ausearch`로 확인) | 파일 리다이렉트 대신 `\| tee` |
 | AI가 MariaDB 장애 원인을 0/3으로 못 찾음 | 오류 메시지가 journal이 아니라 **파일 로그**에만 있었음 (AI가 확인 명령으로 그 파일을 지목) | 수집 항목에 추가 → 재시험 3/3 |
 | 앱이 운영 서버와 다른 Python 버전으로 실행됨 | `uvicorn` 명령이 전역 3.13 설치본으로 해석됨 (traceback 경로로 발견) | 가상환경 재생성, `python -m` 실행으로 통일, 시작 시 버전 검사 |
+| 운영 db에 Ansible check를 돌리자 MariaDB 설치 작업만 `changed` | `-v`로 보니 10.11.18 → 10.11.19 **업그레이드 예정** (모듈 프로필 설치는 저장소 최신판으로 맞춤) | 이미 설치돼 있으면 건너뛰고 패치는 별도 절차로 분리. check의 `changed`는 오탐으로 넘기지 않고 내용을 확인 |
 
 전체 기록: [docs/troubleshooting.md](docs/troubleshooting.md)
 
@@ -216,6 +221,7 @@ AI는 분석과 조치 제안만 하고, 실제 조치는 사람이 수행한다
 - **SSH 접근 제한을 `ListenAddress` 대신 firewalld 존으로**: 템플릿 복제 시 IP 변경, 부팅 순서에 따른 sshd 기동 실패 위험
 - **가격 알림은 누락보다 중복 쪽으로**: 전송 실패 시 선점 기록 삭제
 - 최소 권한 계정 분리: `bkpull`(백업 읽기), `opscheck`(점검·분석), `opsdiag`(진단 수집, sudo는 스크립트 하나만 인자 없이)
+- **Ansible 코드는 운영 서버 기준으로 검증**: 문서가 아니라 운영 중인 서버에서 설정을 가져와 쓰고, check 모드 `changed=0`을 확인한 뒤에만 사용. 데이터를 덮어쓰는 복원만 사람이 명시적으로 승인
 
 전체 기록: [docs/decisions.md](docs/decisions.md)
 
@@ -237,6 +243,7 @@ configs/
   mon/          Prometheus 규칙, 일일 점검·보고서·장애 분석 스크립트, systemd 유닛
   backup/       백업 가져오기 스크립트, 타이머
 scripts/        Windows용 VM 시작·종료, 배포 스크립트 (PowerShell)
+ansible/        db 서버 구성 관리(역할 7개, 승인제 복구), 새 VM 부트스트랩, DB 스냅숏
 docs/           단계별 구축 기록, 런북, 트러블슈팅, 설계 결정, AI 평가
 images/         구성도, 결과 캡처
 ```
