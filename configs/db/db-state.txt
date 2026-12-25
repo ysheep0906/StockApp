@@ -1,0 +1,480 @@
+
+===== 기본 =====
+db
+Rocky Linux release 9.8 (Blue Onyx)
+5.14.0-687.61.1.el9_8.x86_64
+Enforcing
+
+===== 네트워크 =====
+lo               UNKNOWN        127.0.0.1/8 ::1/128 
+ens160           UP             192.168.10.12/24 
+ens192           UP             192.168.20.12/24 
+svc:ens160:802-3-ethernet
+mgmt:ens192:802-3-ethernet
+lo:lo:loopback
+
+===== 디스크 =====
+NAME                SIZE TYPE FSTYPE      MOUNTPOINT
+sr0                1024M rom              
+nvme0n1              20G disk             
+├─nvme0n1p1           1G part xfs         /boot
+└─nvme0n1p2          19G part LVM2_member 
+  ├─rlm-root         17G lvm  xfs         /
+  └─rlm-swap          2G lvm  swap        [SWAP]
+nvme0n2              10G disk LVM2_member 
+└─vg_data-lv_mysql    8G lvm  xfs         /var/lib/mysql
+
+===== LVM =====
+  PV             VG      Fmt  Attr PSize   PFree
+  /dev/nvme0n1p2 rlm     lvm2 a--  <19.00g    0 
+  /dev/nvme0n2   vg_data lvm2 a--  <10.00g 2.00g
+  VG      #PV #LV #SN Attr   VSize   VFree
+  rlm       1   2   0 wz--n- <19.00g    0 
+  vg_data   1   1   0 wz--n- <10.00g 2.00g
+  LV       VG      LSize   Path                 
+  root     rlm     <17.00g /dev/rlm/root        
+  swap     rlm       2.00g /dev/rlm/swap        
+  lv_mysql vg_data  <8.00g /dev/vg_data/lv_mysql
+
+===== fstab =====
+/dev/mapper/rlm-root    /                       xfs     defaults        0 0
+UUID=60909105-f489-4495-829e-9be301c274b2 /boot                   xfs     defaults        0 0
+/dev/mapper/rlm-swap    none                    swap    defaults        0 0
+/dev/vg_data/lv_mysql  /var/lib/mysql  xfs  defaults  0 0
+
+===== 마운트와 SELinux 라벨 =====
+TARGET         SOURCE                       FSTYPE OPTIONS
+/var/lib/mysql /dev/mapper/vg_data-lv_mysql xfs    rw,relatime,seclabel,attr2,inode64,logbufs=8,logbsize=32k,noquota
+drwxr-x---. 5 root  bkpull unconfined_u:object_r:var_t:s0     84 Dec 25 19:34 /var/backups/stockapp
+drwxr-xr-x. 6 mysql mysql  system_u:object_r:mysqld_db_t:s0 4096 Dec 25 12:29 /var/lib/mysql
+
+===== MariaDB 패키지 =====
+mariadb-10.11.18-1.module+el9.8.0+40232+a354f53a.x86_64
+mariadb-backup-10.11.18-1.module+el9.8.0+40232+a354f53a.x86_64
+mariadb-common-10.11.18-1.module+el9.8.0+40232+a354f53a.x86_64
+mariadb-connector-c-3.2.6-2.el9_8.x86_64
+mariadb-connector-c-config-3.2.6-2.el9_8.noarch
+mariadb-errmsg-10.11.18-1.module+el9.8.0+40232+a354f53a.x86_64
+mariadb-gssapi-server-10.11.18-1.module+el9.8.0+40232+a354f53a.x86_64
+mariadb-server-10.11.18-1.module+el9.8.0+40232+a354f53a.x86_64
+mariadb-server-utils-10.11.18-1.module+el9.8.0+40232+a354f53a.x86_64
+perl-DBD-MariaDB-1.21-17.el9.x86_64
+
+===== dnf 저장소와 모듈 =====
+repo id                         repo name
+appstream                       Rocky Linux 9 - AppStream
+baseos                          Rocky Linux 9 - BaseOS
+extras                          Rocky Linux 9 - Extras
+rocky-addons.repo
+rocky-devel.repo
+rocky-extras.repo
+rocky.repo
+rocky-security.repo
+Rocky Linux 9 - AppStream
+Name    Stream    Profiles                       Summary       
+mariadb 10.11 [e] client, galera, server [d] [i] MariaDB Module
+
+Hint: [d]efault, [e]nabled, [x]disabled, [i]nstalled
+
+===== MariaDB 설정 (/etc/my.cnf.d) =====
+total 32
+-rw-r--r--. 1 root root  313 Nov  3 18:46 90-stockapp.cnf
+-rw-r--r--. 1 root root   42 Jul  4 21:52 auth_gssapi.cnf
+-rw-r--r--. 1 root root  295 Oct  5 19:30 client.cnf
+-rw-r--r--. 1 root root  763 May 24  2026 enable_encryption.preset
+-rw-r--r--. 1 root root 1460 Jul  4 21:47 mariadb-server.cnf
+-rw-r--r--. 1 root root  232 May 24  2026 mysql-clients.cnf
+-rw-r--r--. 1 root root   72 May 24  2026 provider_lz4.cnf
+-rw-r--r--. 1 root root  120 May 24  2026 spider.cnf
+-- /etc/my.cnf.d/90-stockapp.cnf
+[mysqld]
+character-set-server = utf8mb4
+collation-server     = utf8mb4_unicode_ci
+innodb_buffer_pool_size = 512M
+max_connections         = 50
+skip-name-resolve
+-- /etc/my.cnf.d/auth_gssapi.cnf
+[mariadb]
+-- /etc/my.cnf.d/client.cnf
+[client]
+[client-mariadb]
+-- /etc/my.cnf.d/mariadb-server.cnf
+[server]
+[mysqld]
+datadir=/var/lib/mysql
+socket=/var/lib/mysql/mysql.sock
+log-error=/var/log/mariadb/mariadb.log
+pid-file=/run/mariadb/mariadb.pid
+[galera]
+[embedded]
+[mariadb]
+[mariadb-10.11]
+-- /etc/my.cnf.d/mysql-clients.cnf
+[mysql]
+[mysql_upgrade]
+[mysqladmin]
+[mysqlbinlog]
+[mysqlcheck]
+[mysqldump]
+[mysqlimport]
+[mysqlshow]
+[mysqlslap]
+-- /etc/my.cnf.d/provider_lz4.cnf
+[server]
+plugin_load_add=provider_lz4
+provider_lz4=force_plus_permanent
+-- /etc/my.cnf.d/spider.cnf
+[mariadb]
+
+===== mariadb 추가 설정 (drop-in) =====
+total 4
+-rw-r--r--. 1 root root 121 Nov  3 18:50 override.conf
+-- /etc/systemd/system/mariadb.service.d/override.conf
+[Unit]
+RequiresMountsFor=/var/lib/mysql
+
+===== 직접 만든 systemd 유닛 =====
+-- /etc/systemd/system/dbus-org.fedoraproject.FirewallD1.service
+[Unit]
+Description=firewalld - dynamic firewall daemon
+Before=network-pre.target
+Wants=network-pre.target
+Requires=dbus.service
+After=dbus.service
+After=polkit.service
+Conflicts=iptables.service ip6tables.service ebtables.service ipset.service
+Documentation=man:firewalld(1)
+[Service]
+EnvironmentFile=-/etc/sysconfig/firewalld
+ExecStart=/usr/sbin/firewalld --nofork --nopid $FIREWALLD_ARGS
+ExecReload=/bin/kill -HUP $MAINPID
+StandardOutput=null
+StandardError=null
+Type=dbus
+BusName=org.fedoraproject.FirewallD1
+KillMode=mixed
+[Install]
+WantedBy=multi-user.target
+Alias=dbus-org.fedoraproject.FirewallD1.service
+-- /etc/systemd/system/dbus-org.freedesktop.nm-dispatcher.service
+[Unit]
+Description=Network Manager Script Dispatcher Service
+Documentation=man:NetworkManager-dispatcher.service(8)
+[Service]
+Type=dbus
+BusName=org.freedesktop.nm_dispatcher
+ExecStart=/usr/libexec/nm-dispatcher
+NotifyAccess=main
+KillMode=process
+[Install]
+Alias=dbus-org.freedesktop.nm-dispatcher.service
+-- /etc/systemd/system/dbus.service
+[Unit]
+Description=D-Bus System Message Bus
+Documentation=man:dbus-broker-launch(1)
+DefaultDependencies=false
+Before=basic.target shutdown.target
+Requires=dbus.socket
+Conflicts=shutdown.target
+[Service]
+Type=notify
+Sockets=dbus.socket
+OOMScoreAdjust=-900
+LimitNOFILE=16384
+ProtectSystem=full
+PrivateTmp=true
+PrivateDevices=true
+ExecStart=/usr/bin/dbus-broker-launch --scope system --audit
+ExecReload=/usr/bin/busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+[Install]
+Alias=dbus.service
+-- /etc/systemd/system/mysqld.service
+[Unit]
+Description=MariaDB 10.11 database server
+Documentation=man:mariadbd(8)
+Documentation=https://mariadb.com/kb/en/library/systemd/
+After=network.target
+[Install]
+WantedBy=multi-user.target
+Alias=mysql.service
+Alias=mysqld.service
+[Service]
+Type=notify
+User=mysql
+Group=mysql
+EnvironmentFile=-/run/mariadb/wsrep-new-cluster
+EnvironmentFile=-/run/mariadb/wsrep-start-position
+ExecStartPre=/usr/libexec/mariadb-check-socket
+ExecStartPre=/usr/libexec/mariadb-prepare-db-dir %n
+ExecStartPre=/bin/sh -c "[ ! -e /usr/bin/galera_recovery ] && VAR= || \
+ VAR=`/usr/bin/galera_recovery`; [ $? -eq 0 ] \
+ && echo _WSREP_START_POSITION=$VAR > /run/mariadb/wsrep-start-position || exit 1"
+ExecStart=/usr/libexec/mariadbd --basedir=/usr $MYSQLD_OPTS $_WSREP_NEW_CLUSTER $_WSREP_START_POSITION
+ExecStartPost=/usr/libexec/mariadb-check-upgrade
+ExecStartPost=/bin/rm -f /run/mariadb/wsrep-start-position
+PrivateNetwork=false
+KillSignal=SIGTERM
+SendSIGKILL=no
+Restart=on-abort
+RestartSec=5s
+UMask=007
+TimeoutSec=300
+PrivateTmp=true
+-- /etc/systemd/system/mysql.service
+[Unit]
+Description=MariaDB 10.11 database server
+Documentation=man:mariadbd(8)
+Documentation=https://mariadb.com/kb/en/library/systemd/
+After=network.target
+[Install]
+WantedBy=multi-user.target
+Alias=mysql.service
+Alias=mysqld.service
+[Service]
+Type=notify
+User=mysql
+Group=mysql
+EnvironmentFile=-/run/mariadb/wsrep-new-cluster
+EnvironmentFile=-/run/mariadb/wsrep-start-position
+ExecStartPre=/usr/libexec/mariadb-check-socket
+ExecStartPre=/usr/libexec/mariadb-prepare-db-dir %n
+ExecStartPre=/bin/sh -c "[ ! -e /usr/bin/galera_recovery ] && VAR= || \
+ VAR=`/usr/bin/galera_recovery`; [ $? -eq 0 ] \
+ && echo _WSREP_START_POSITION=$VAR > /run/mariadb/wsrep-start-position || exit 1"
+ExecStart=/usr/libexec/mariadbd --basedir=/usr $MYSQLD_OPTS $_WSREP_NEW_CLUSTER $_WSREP_START_POSITION
+ExecStartPost=/usr/libexec/mariadb-check-upgrade
+ExecStartPost=/bin/rm -f /run/mariadb/wsrep-start-position
+PrivateNetwork=false
+KillSignal=SIGTERM
+SendSIGKILL=no
+Restart=on-abort
+RestartSec=5s
+UMask=007
+TimeoutSec=300
+PrivateTmp=true
+-- /etc/systemd/system/node_exporter.service
+[Unit]
+Description=Prometheus Node Exporter
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=node_exporter
+Group=node_exporter
+ExecStart=/usr/local/bin/node_exporter --collector.systemd
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
+-- /etc/systemd/system/stockapp-backup@.service
+[Unit]
+Description=stockapp 원본 백업 (%i)
+After=mariadb.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/stockapp-backup %i
+Nice=10
+IOSchedulingClass=idle
+-- /etc/systemd/system/stockapp-backup@db.timer
+[Unit]
+Description=stockapp DB 백업 타이머
+[Timer]
+OnCalendar=*-*-* 16:00:00
+Persistent=true
+AccuracySec=1s
+[Install]
+WantedBy=timers.target
+
+===== exporter 유닛 =====
+-- node_exporter.service
+[Unit]
+Description=Prometheus Node Exporter
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=node_exporter
+Group=node_exporter
+ExecStart=/usr/local/bin/node_exporter --collector.systemd
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
+
+===== 켜진 서비스 =====
+auditd.service                     enabled enabled
+chronyd.service                    enabled enabled
+crond.service                      enabled enabled
+dbus-broker.service                enabled enabled
+firewalld.service                  enabled enabled
+getty@.service                     enabled enabled
+irqbalance.service                 enabled enabled
+lvm2-monitor.service               enabled enabled
+mariadb.service                    enabled disabled
+microcode.service                  enabled enabled
+NetworkManager-dispatcher.service  enabled enabled
+NetworkManager-wait-online.service enabled disabled
+NetworkManager.service             enabled enabled
+nis-domainname.service             enabled enabled
+node_exporter.service              enabled disabled
+nvmefc-boot-connections.service    enabled enabled
+rsyslog.service                    enabled enabled
+selinux-autorelabel-mark.service   enabled enabled
+sshd.service                       enabled enabled
+sssd.service                       enabled enabled
+systemd-boot-update.service        enabled enabled
+systemd-network-generator.service  enabled enabled
+systemd-pstore.service             enabled enabled
+vgauthd.service                    enabled disabled
+vmtoolsd.service                   enabled enabled
+
+===== 타이머 =====
+NEXT                        LEFT         LAST                        PASSED       UNIT                         ACTIVATES
+Fri 2026-12-25 20:59:18 KST 9min left    Fri 2026-12-25 13:13:13 KST 7h ago       dnf-makecache.timer          dnf-makecache.service
+Sat 2026-12-26 00:00:00 KST 3h 9min left Fri 2026-12-25 12:29:30 KST 8h ago       logrotate.timer              logrotate.service
+Sat 2026-12-26 16:00:00 KST 19h left     Fri 2026-12-25 19:34:40 KST 1h 15min ago stockapp-backup@db.timer     stockapp-backup@db.service
+Sat 2026-12-26 18:58:36 KST 22h left     Fri 2026-12-25 12:44:22 KST 8h ago       systemd-tmpfiles-clean.timer systemd-tmpfiles-clean.service
+
+4 timers listed.
+
+===== 방화벽 =====
+기본 존: public
+mgmt
+  interfaces: ens192
+public
+  interfaces: ens160
+-- zone mgmt
+mgmt (active)
+  target: default
+  icmp-block-inversion: no
+  interfaces: ens192
+  sources: 
+  services: ssh
+  ports: 
+  protocols: 
+  forward: no
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+	rule family="ipv4" source address="192.168.20.14/32" service name="ssh" accept
+	rule family="ipv4" source address="192.168.20.13/32" port port="9100" protocol="tcp" accept
+-- zone public
+public (active)
+  target: default
+  icmp-block-inversion: no
+  interfaces: ens160
+  sources: 
+  services: 
+  ports: 
+  protocols: 
+  forward: yes
+  masquerade: no
+  forward-ports: 
+  source-ports: 
+  icmp-blocks: 
+  rich rules: 
+	rule family="ipv4" source address="192.168.10.11/32" port port="3306" protocol="tcp" accept
+
+===== SELinux 로컬 변경 =====
+[boolean]
+[fcontext]
+[port]
+
+===== 계정 (일반 계정과 서비스 계정) =====
+opsadmin uid=1000 gid=1000 /home/opsadmin /bin/bash
+node_exporter uid=996 gid=996 /home/node_exporter /sbin/nologin
+bkpull uid=995 gid=995 /home/bkpull /bin/bash
+opsdiag uid=994 gid=994 /home/opsdiag /bin/bash
+
+===== 그룹 =====
+wheel gid=10 members=opsadmin
+opsadmin gid=1000 members=
+bkpull gid=995 members=
+opsdiag gid=994 members=
+
+===== authorized_keys (옵션만, 키 본문 생략) =====
+-- /home/opsadmin/.ssh/authorized_keys
+drwx------ opsadmin:opsadmin /home/opsadmin/.ssh
+-rw------- opsadmin:opsadmin /home/opsadmin/.ssh/authorized_keys
+ssh-ed25519 <키 생략> opsadmin@rocky-lab
+-- /home/bkpull/.ssh/authorized_keys
+drwx------ bkpull:bkpull /home/bkpull/.ssh
+-rw------- bkpull:bkpull /home/bkpull/.ssh/authorized_keys
+restrict,from="192.168.20.14",command="/usr/local/bin/bkpull-rsync" ssh-ed25519 <키 생략> bkpull@backup
+-- /home/opsdiag/.ssh/authorized_keys
+drwx------ opsdiag:opsdiag /home/opsdiag/.ssh
+-rw------- opsdiag:opsdiag /home/opsdiag/.ssh/authorized_keys
+restrict,from="192.168.20.13",command="sudo -n /usr/local/sbin/incident-collect" ssh-ed25519 <키 생략> opscheck@mon
+
+===== sudoers.d =====
+total 4
+-r--r-----. 1 root root 65 Dec 12 17:37 opsdiag
+-- /etc/sudoers.d/opsdiag
+opsdiag ALL=(root) NOPASSWD: <가림>
+
+===== sshd 주요 설정 =====
+port 22
+listenaddress [::]:22
+listenaddress 0.0.0.0:22
+permitrootlogin no
+pubkeyauthentication yes
+passwordauthentication no
+total 12
+-rw-------. 1 root root 241 Nov  2 17:33 00-hardening.conf
+-rw-------. 1 root root 141 Oct 31 10:43 01-permitrootlogin.conf
+-rw-------. 1 root root 719 Oct 21 21:34 50-redhat.conf
+
+===== 설치한 스크립트 (해시는 저장소 파일과 비교용) =====
+/usr/local/bin:
+total 23348
+-rwxr-xr-x. 1 root root      728 Nov  9 22:20 bkpull-rsync
+-rwxr-xr-x. 1 root root 23900840 Nov  6 15:40 node_exporter
+
+/usr/local/sbin:
+total 16
+-rwx------. 1 root root 5594 Dec 13 14:47 incident-collect
+-rwx------. 1 root root 7183 Dec  3 21:43 stockapp-backup
+c858af02c33249f461b26175d7e6adf426de74c99d9dcfeac04727b3a3bbbc78  /usr/local/sbin/incident-collect
+c5244f57e8fd0e5b8c8fbed241e12d66feb205e9eaccb9fc31f4633924969cfe  /usr/local/sbin/stockapp-backup
+356f99d8d0e75df36c4dd0b0dc5f68f301f1793c57a891f649f9bc7b625e2c30  /usr/local/bin/bkpull-rsync
+1108f7453ecfe4a72f131c73b69537c171840ad4f1713a2402328ad56cf12e09  /usr/local/bin/node_exporter
+
+===== 백업 폴더 =====
+drwxr-xr-x. 3 root root   22 Nov  9 15:44 /var/backups
+drwxr-x---. 5 root bkpull 84 Dec 25 19:34 /var/backups/stockapp
+total 0
+drwxr-x---. 2 root bkpull 150 Dec 22 18:23 db-20261222-182240
+drwxr-x---. 2 root bkpull 150 Dec 24 20:19 db-20261224-201849
+drwxr-x---. 2 root bkpull 150 Dec 25 19:34 db-20261225-193440
+
+===== chrony =====
+pool 2.rocky.pool.ntp.org iburst
+sourcedir /run/chrony-dhcp
+driftfile /var/lib/chrony/drift
+makestep 1.0 3
+rtcsync
+keyfile /etc/chrony.keys
+ntsdumpdir /var/lib/chrony
+leapsectz right/UTC
+logdir /var/log/chrony
+
+===== DB 사용자 (해시 제외) =====
+mariadb.sys	localhost	mysql_native_password
+mysql	localhost	mysql_native_password
+root	localhost	mysql_native_password
+stockapp	192.168.10.11	mysql_native_password
+
+===== DB별 테이블 수 =====
+information_schema	79
+mysql	31
+performance_schema	81
+stockapp	9
+sys	101
+
+===== 끝 =====
