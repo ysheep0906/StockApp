@@ -1,0 +1,1 @@
+opsdiag ALL=(root) NOPASSWD: /usr/local/sbin/incident-collect ""

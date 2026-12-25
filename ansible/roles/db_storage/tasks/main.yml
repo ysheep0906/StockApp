@@ -1,0 +1,42 @@
+# 데이터 디스크 → VG → LV → XFS → 마운트 → SELinux 라벨
+# 데이터 보호: 기존 파일시스템은 다시 만들지 않고(force 없음), LV는 줄이지 않는다(shrink: false)
+
+- name: 데이터 디스크가 블록 장치인지 확인
+  ansible.builtin.stat:
+    path: "{{ data_disk }}"
+  register: disk
+
+- name: 데이터 디스크가 없으면 중단
+  ansible.builtin.assert:
+    that: disk.stat.exists and disk.stat.isblk
+    fail_msg: "{{ data_disk }} 가 없습니다. VMware에서 데이터 디스크를 붙였는지 확인하세요."
+
+- name: 데이터 디스크로 VG 만들기
+  community.general.lvg:
+    vg: "{{ data_vg }}"
+    pvs: "{{ data_disk }}"
+
+- name: MariaDB용 LV 만들기
+  community.general.lvol:
+    vg: "{{ data_vg }}"
+    lv: "{{ mysql_lv }}"
+    size: "{{ mysql_lv_size }}"
+    shrink: false
+
+- name: XFS 파일시스템 만들기 (이미 있으면 그대로 둠)
+  community.general.filesystem:
+    fstype: xfs
+    dev: "/dev/{{ data_vg }}/{{ mysql_lv }}"
+
+- name: /var/lib/mysql 에 마운트하고 fstab 에 등록
+  ansible.posix.mount:
+    path: "{{ mysql_mount }}"
+    src: "/dev/{{ data_vg }}/{{ mysql_lv }}"
+    fstype: xfs
+    opts: defaults
+    state: mounted
+
+- name: SELinux 라벨 복원 (새 파일시스템에는 라벨이 없음)
+  ansible.builtin.command: restorecon -Rv {{ mysql_mount }}
+  register: relabel
+  changed_when: relabel.stdout | length > 0

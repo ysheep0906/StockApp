@@ -1,0 +1,141 @@
+# 데이터 복구: backup 의 검증된 백업 → (운영자 PC 경유) → db 에서 해시 재검증 → 빈 DB 일 때만 복구
+# backup 과 db 는 서로 접속할 권한이 없다 (pull 방식 보안 유지). 그래서 운영자 PC(컨트롤 노드)를 거친다
+# 덮어쓰기 확인은 실제로 데이터를 넣기 직전에 한다. 그 앞 단계(고르기, 전송, 해시 확인)는 데이터를 바꾸지 않는다
+# 임시 복사본에는 비밀번호 해시(grants.sql)가 있으므로 성공·실패와 상관없이 마지막에 지운다
+
+- name: check 모드에서는 복구를 돌리지 않음
+  ansible.builtin.assert:
+    that: not ansible_check_mode
+    fail_msg: "복구는 check 모드로 돌릴 수 없습니다."
+    quiet: true
+
+- name: 지정한 백업 이름 형식 확인 (경로 조작 방지)
+  ansible.builtin.assert:
+    that: restore_backup_name is match('^(db-[0-9]{8}-[0-9]{6})?$')
+    fail_msg: "백업 이름은 db-YYYYMMDD-HHMMSS 형식이어야 합니다."
+    quiet: true
+
+- name: 복구에 쓸 백업 고르기 (검증된 최신, 또는 지정한 백업)
+  ansible.builtin.shell: |
+    if [ -n "{{ restore_backup_name }}" ]; then
+      d="{{ restore_src_dir }}/{{ restore_backup_name }}"
+    else
+      d=$(ls -1d {{ restore_src_dir }}/db-*/.verified 2>/dev/null | sort | tail -n 1)
+      d=${d%/.verified}
+    fi
+    [ -n "$d" ] && [ -f "$d/.verified" ] || { echo "검증된 백업이 아님: ${d:-없음}" >&2; exit 1; }
+    echo "$d"
+  args:
+    executable: /bin/bash
+  delegate_to: backup
+  register: picked
+  changed_when: false
+
+- name: 백업 폴더의 파일 목록
+  ansible.builtin.find:
+    paths: "{{ picked.stdout }}"
+    file_type: file
+  delegate_to: backup
+  register: backup_files
+
+- name: 복구에 쓸 백업
+  ansible.builtin.debug:
+    msg: "{{ picked.stdout | basename }} (파일 {{ backup_files.files | length }}개)"
+
+- name: 전송과 복구 (끝나면 양쪽 임시 복사본 삭제)
+  block:
+    - name: 운영자 PC 임시 폴더 (나만 접근)
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: restore-
+      delegate_to: localhost
+      become: false
+      register: local_tmp
+
+    - name: db 임시 폴더 (root 만 접근)
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: restore-
+        path: /root
+      register: db_tmp
+
+    - name: backup → 운영자 PC
+      ansible.builtin.fetch:
+        src: "{{ item.path }}"
+        dest: "{{ local_tmp.path }}/"
+        flat: true
+      loop: "{{ backup_files.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      delegate_to: backup
+
+    - name: 운영자 PC → db
+      ansible.builtin.copy:
+        src: "{{ local_tmp.path }}/{{ item.path | basename }}"
+        dest: "{{ db_tmp.path }}/"
+        owner: root
+        group: root
+        mode: "0600"
+      loop: "{{ backup_files.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: db 에서 해시 재검증 (전송 중 손상 확인, 통과해야만 복구)
+      ansible.builtin.command: sha256sum --strict -c SHA256SUMS
+      args:
+        chdir: "{{ db_tmp.path }}"
+      changed_when: false
+
+    - name: 지금 DB 의 테이블 수 확인
+      ansible.builtin.command: >-
+        mariadb -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='{{ restore_db }}'"
+      register: existing_tables
+      changed_when: false
+
+    - name: 테이블이 있으면 중단 (운영 중인 DB 를 덮어쓰는 사고 방지)
+      ansible.builtin.assert:
+        that: existing_tables.stdout | int == 0
+        fail_msg: "{{ restore_db }} DB 에 테이블 {{ existing_tables.stdout }}개가 있어 복구를 중단합니다. 덮어쓸지는 사람이 직접 판단하세요."
+        quiet: true
+
+    - name: DB 복구 (덤프)
+      ansible.builtin.shell: set -o pipefail; zcat stockapp.sql.gz | mariadb
+      args:
+        chdir: "{{ db_tmp.path }}"
+        executable: /bin/bash
+
+    - name: 앱 계정과 권한 복구
+      ansible.builtin.shell: mariadb < grants.sql
+      args:
+        chdir: "{{ db_tmp.path }}"
+
+    - name: 복구 결과 (restore-before.txt 와 같은 형식, 테이블 행수 체크섬)
+      ansible.builtin.shell: |
+        for t in $(mariadb -N -e "SHOW TABLES FROM {{ restore_db }}"); do
+          printf '%s %s %s\n' "$t" \
+            "$(mariadb -N -e "SELECT COUNT(*) FROM {{ restore_db }}.$t")" \
+            "$(mariadb -N -e "CHECKSUM TABLE {{ restore_db }}.$t" | awk '{print $2}')"
+        done
+      args:
+        executable: /bin/bash
+      register: restored
+      changed_when: false
+
+    - name: 복구 결과 출력
+      ansible.builtin.debug:
+        var: restored.stdout_lines
+
+  always:
+    - name: db 임시 복사본 삭제 (비밀번호 해시 포함)
+      ansible.builtin.file:
+        path: "{{ db_tmp.path }}"
+        state: absent
+      when: db_tmp.path is defined
+
+    - name: 운영자 PC 임시 복사본 삭제
+      ansible.builtin.file:
+        path: "{{ local_tmp.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      when: local_tmp.path is defined

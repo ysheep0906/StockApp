@@ -1,0 +1,5 @@
+node_exporter_version: 1.12.1
+# 실행 파일 자체의 sha256 (운영 중인 db 에서 측정한 값). 이 값과 다르면 새로 설치한다
+node_exporter_sha256: 1108f7453ecfe4a72f131c73b69537c171840ad4f1713a2402328ad56cf12e09
+node_exporter_base: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}"
+node_exporter_tar: "node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"

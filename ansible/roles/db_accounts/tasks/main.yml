@@ -1,0 +1,55 @@
+# 서비스 계정 → 제한 SSH 키 → sudoers
+# 제한 키: 정해진 서버(from)에서, 정해진 명령(command)만, 그 외 기능은 전부 막음(restrict)
+# exclusive: 이 계정에는 이 키 하나만 둔다 (누가 키를 더 넣으면 다음 실행 때 지워짐)
+
+- name: 서비스 계정 그룹 (GID 고정)
+  ansible.builtin.group:
+    name: "{{ item.name }}"
+    gid: "{{ item.uid }}"
+    system: true
+  loop: "{{ db_service_accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: 서비스 계정 (UID 고정)
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    uid: "{{ item.uid }}"
+    group: "{{ item.name }}"
+    home: "{{ item.home }}"
+    shell: "{{ item.shell }}"
+    create_home: "{{ item.create_home }}"
+    system: true
+  loop: "{{ db_service_accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: 공개키 파일 내용 확인 (비어 있거나 잘못된 파일로 exclusive 가 기존 키를 지우는 사고 방지)
+  ansible.builtin.assert:
+    that: lookup('ansible.builtin.file', item) is match('ssh-ed25519 ')
+    fail_msg: "{{ item }} 내용이 ssh-ed25519 공개키가 아닙니다. 중단합니다."
+    quiet: true
+  loop: [bkpull@backup.pub, opscheck@mon.pub]
+
+- name: backup 서버의 백업 가져가기 전용 키 (backup에서만, bkpull-rsync만 실행)
+  ansible.posix.authorized_key:
+    user: bkpull
+    key: "{{ lookup('ansible.builtin.file', 'bkpull@backup.pub') }}"
+    key_options: 'restrict,from="{{ ip_backup_mgmt }}",command="/usr/local/bin/bkpull-rsync"'
+    exclusive: true
+
+- name: mon의 장애 진단 수집 전용 키 (mon에서만, incident-collect만 실행)
+  ansible.posix.authorized_key:
+    user: opsdiag
+    key: "{{ lookup('ansible.builtin.file', 'opscheck@mon.pub') }}"
+    key_options: 'restrict,from="{{ ip_mon_mgmt }}",command="sudo -n /usr/local/sbin/incident-collect"'
+    exclusive: true
+
+- name: opsdiag는 수집 스크립트를 인자 없이 실행할 때만 sudo 허용 (문법 검사 후 배치)
+  ansible.builtin.copy:
+    src: sudoers-opsdiag
+    dest: /etc/sudoers.d/opsdiag
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s

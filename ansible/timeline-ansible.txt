@@ -1,0 +1,8 @@
+# B 재시험 (Ansible). 시각은 HH:MM:SS
+T0  db 상실 (VM 전원 끄기)                   :
+T1  Discord 경보 도착                        :
+T2  새 VM SSH 접속 가능 (부트스트랩 시작)    :
+T2a Ansible 실행 시작 (ansible.log)          :
+T2b 설정 완료 = 복구 역할 시작 (ansible.log) :
+T3  DB 복구 완료 (ansible.log)               :
+T4  서비스 정상 (health 200)                 :

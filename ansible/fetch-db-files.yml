@@ -1,0 +1,18 @@
+# 지금 db 의 파일을 역할 폴더로 그대로 가져온다 (읽기만, 비밀번호는 한 번만 물음)
+- name: 운영 중인 db 에서 기준 파일 가져오기
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - name: 파일 가져오기
+      ansible.builtin.fetch:
+        src: "{{ item.src }}"
+        dest: "{{ playbook_dir }}/roles/{{ item.role }}/files/{{ item.src | basename }}"
+        flat: true
+      loop:
+        - { src: /etc/systemd/system/node_exporter.service,       role: node_exporter }
+        - { src: /usr/local/sbin/stockapp-backup,                 role: db_ops }
+        - { src: /usr/local/sbin/incident-collect,                role: db_ops }
+        - { src: /usr/local/bin/bkpull-rsync,                     role: db_ops }
+        - { src: /etc/systemd/system/stockapp-backup@.service,    role: db_ops }
+        - { src: /etc/systemd/system/stockapp-backup@db.timer,    role: db_ops }

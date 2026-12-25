@@ -1,0 +1,70 @@
+# 운영 도구: 스크립트 해시 확인(배포 전) → 스크립트 배치 → 백업 폴더 → 백업 유닛·타이머
+# 예전 스크립트가 서버에 남아 권한을 되돌린 사고(설정 드리프트) 이후, 배포 전에 해시를 확인한다
+
+- name: 배포할 스크립트가 기대한 버전인지 확인 (내 PC 에서, 서버에 손대기 전)
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/{{ item.src }}"
+    checksum_algorithm: sha256
+  loop: "{{ db_ops_scripts }}"
+  loop_control:
+    label: "{{ item.src }}"
+  register: local_scripts
+  delegate_to: localhost
+  become: false
+
+- name: 해시가 다르면 중단
+  ansible.builtin.assert:
+    that: item.stat.checksum == item.item.sha256
+    fail_msg: "{{ item.item.src }} 가 기대한 버전이 아닙니다 ({{ item.stat.checksum }})."
+    quiet: true
+  loop: "{{ local_scripts.results }}"
+  loop_control:
+    label: "{{ item.item.src }}"
+
+- name: 스크립트 배치
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop: "{{ db_ops_scripts }}"
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: 백업 상위 폴더
+  ansible.builtin.file:
+    path: /var/backups
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: 백업 폴더 (bkpull 은 읽기만)
+  ansible.builtin.file:
+    path: /var/backups/stockapp
+    state: directory
+    owner: root
+    group: bkpull
+    mode: "0750"
+
+- name: 백업 유닛과 타이머 (운영 중인 db 에서 가져온 그대로)
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - stockapp-backup@.service
+    - stockapp-backup@db.timer
+  notify: reload systemd
+
+- name: 바뀐 유닛을 켜기 전에 반영
+  ansible.builtin.meta: flush_handlers
+
+- name: DB 백업 타이머 켜기 (매일 16:00, 꺼져 있던 시각은 부팅 후 따라잡음)
+  ansible.builtin.systemd_service:
+    name: stockapp-backup@db.timer
+    enabled: true
+    state: started

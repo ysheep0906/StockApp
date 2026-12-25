@@ -1,0 +1,75 @@
+- name: db 서버 구축
+  hosts: dbservers
+  become: true
+
+  pre_tasks:
+    - name: 대상이 db 서버인지 확인 (다른 서버에 잘못 돌리는 사고 방지)
+      ansible.builtin.assert:
+        that: ansible_facts['hostname'] == 'db'
+        fail_msg: "호스트 이름이 db가 아닙니다 ({{ ansible_facts['hostname'] }}). 중단합니다."
+
+  roles:
+    - db_storage
+    - mariadb
+    - db_firewall
+    - db_accounts
+    - node_exporter
+    - db_ops
+
+  tasks:
+    - name: 데이터 복구 (-e restore=yes 를 줬을 때만)
+      ansible.builtin.include_role:
+        name: db_restore
+      when: restore | default('no') == 'yes'
+
+# db 를 새로 만들면 SSH 호스트 키가 바뀐다 (템플릿 봉인 때 지우고 첫 부팅에 새로 생성)
+# backup(백업 가져오기)과 mon(장애 진단 수집)은 BatchMode 로 접속하므로 키가 바뀌면 바로 실패한다
+# 사람이 처음 접속할 때 지문을 확인한 db 의 키를, Ansible 이 인증된 경로로 읽어서 두 서버에 반영한다
+# known_hosts 에는 ED25519 외의 키(ECDSA 등)도 남아 있을 수 있어서,
+# db 주소의 키가 "새 키 한 줄"이 아니면 종류와 상관없이 전부 지우고 새 키만 넣는다
+- name: db 호스트 키를 backup·mon 의 known_hosts 에 반영
+  hosts: backupservers:monservers
+  become: true
+  gather_facts: false
+  vars:
+    db_ip: "{{ hostvars['db'].ansible_host }}"
+    db_known_line: "{{ db_ip }} {{ (db_hostkey.content | b64decode).split()[:2] | join(' ') }}"
+
+  tasks:
+    - name: db 의 호스트 공개키 읽기
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      delegate_to: db
+      run_once: true
+      register: db_hostkey
+
+    - name: 지금 known_hosts 에 있는 db 키 목록 (읽기만)
+      ansible.builtin.command: ssh-keygen -F {{ db_ip }} -f {{ db_known_hosts_path }}
+      register: known_now
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: db 키가 새 키 한 줄이 아니면 예전 키를 전부 삭제
+      ansible.builtin.command: ssh-keygen -R {{ db_ip }} -f {{ db_known_hosts_path }}
+      when:
+        - known_now.rc == 0
+        - (known_now.stdout_lines | reject('match', '^#') | list) != [db_known_line]
+
+    - name: ssh-keygen 이 남긴 백업 파일 삭제 (예전 키가 들어 있음)
+      ansible.builtin.file:
+        path: "{{ db_known_hosts_path }}.old"
+        state: absent
+
+    - name: 새 키 넣기
+      ansible.builtin.known_hosts:
+        path: "{{ db_known_hosts_path }}"
+        name: "{{ db_ip }}"
+        key: "{{ db_known_line }}"
+        state: present
+
+    - name: 소유자 유지 (ssh-keygen 이나 Ansible 이 root 소유로 다시 쓰면 해당 계정이 읽지 못함)
+      ansible.builtin.file:
+        path: "{{ db_known_hosts_path }}"
+        owner: "{{ db_known_hosts_owner }}"
+        group: "{{ db_known_hosts_owner }}"

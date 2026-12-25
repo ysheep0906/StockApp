@@ -1,0 +1,3 @@
+restore_src_dir: /backup/stockapp/db   # backup 서버의 보관 위치
+restore_backup_name: ""                # 비우면 검증된 최신 백업. 특정 시점: -e restore_backup_name=db-20261224-201849
+restore_db: stockapp

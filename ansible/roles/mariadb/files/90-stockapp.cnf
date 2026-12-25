@@ -1,0 +1,11 @@
+[mysqld]
+# 한글 저장
+character-set-server = utf8mb4
+collation-server     = utf8mb4_unicode_ci
+
+# 2GB VM 기준: 데이터 캐시 메모리를 512MB로 제한
+innodb_buffer_pool_size = 512M
+max_connections         = 50
+
+# 접속할 때 DNS 조회를 하지 않음 (계정은 IP로만 지정)
+skip-name-resolve

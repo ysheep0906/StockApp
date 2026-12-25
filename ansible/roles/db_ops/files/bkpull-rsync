@@ -1,0 +1,15 @@
+#!/bin/bash
+# bkpull 계정 전용 강제 명령 (authorized_keys 의 command= 로 지정)
+# 허용: backup 서버가 /var/backups/stockapp/ 를 "읽어 가는" rsync 하나뿐
+#   --sender = 이 서버가 보내는 쪽 → 읽기 방향. 이 서버에 파일을 써 넣는 rsync 는 거부
+# 거부한 명령은 journal 에 남긴다: journalctl -t bkpull-rsync
+set -f   # 명령 문자열의 * 등이 파일 이름으로 펼쳐지지 않게
+
+case "$SSH_ORIGINAL_COMMAND" in
+    "rsync --server --sender "*" . /var/backups/stockapp/")
+        exec $SSH_ORIGINAL_COMMAND ;;
+esac
+
+logger -t bkpull-rsync "거부된 명령: ${SSH_ORIGINAL_COMMAND:-(대화형 접속 시도)}"
+echo "허용되지 않은 명령입니다" >&2
+exit 1

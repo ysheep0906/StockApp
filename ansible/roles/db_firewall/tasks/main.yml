@@ -1,0 +1,40 @@
+# 방화벽: 존 연결 확인 → 서비스망은 기본 서비스 닫기 → 관리망 SSH → db 전용 리치 룰
+# Ansible 은 관리망으로 접속하므로 서비스망(public) 규칙을 바꿔도 접속이 끊기지 않는다
+
+- name: NIC가 기대한 존에 묶여 있는지 확인 (템플릿 설정이 다르면 중단)
+  ansible.builtin.command: firewall-cmd --get-zone-of-interface={{ item.nic }}
+  loop:
+    - { nic: "{{ svc_if }}", zone: public }
+    - { nic: "{{ mgmt_if }}", zone: mgmt }
+  register: nic_zone
+  changed_when: false
+  check_mode: false
+  failed_when: nic_zone.stdout != item.zone
+
+- name: 서비스망(public)에는 기본 서비스를 열지 않음
+  ansible.posix.firewalld:
+    zone: public
+    service: "{{ item }}"
+    state: disabled
+    permanent: true
+    immediate: true
+  loop: [ssh, cockpit, dhcpv6-client]
+
+- name: 관리망(mgmt)에서 SSH 허용
+  ansible.posix.firewalld:
+    zone: mgmt
+    service: ssh
+    state: enabled
+    permanent: true
+    immediate: true
+
+- name: db 전용 리치 룰
+  ansible.posix.firewalld:
+    zone: "{{ item.zone }}"
+    rich_rule: "{{ item.rule }}"
+    state: enabled
+    permanent: true
+    immediate: true
+  loop: "{{ db_fw_rules }}"
+  loop_control:
+    label: "{{ item.zone }}: {{ item.rule }}"

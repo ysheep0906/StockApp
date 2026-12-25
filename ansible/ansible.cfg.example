@@ -1,0 +1,7 @@
+[defaults]
+inventory = inventory/hosts.yml
+interpreter_python = /usr/bin/python3
+# 실행 기록을 파일로 남김 (줄마다 시각 포함, 재시험 시각 측정과 트러블슈팅 증거)
+log_path = ./ansible.log
+# 작업마다 시작 시각과 걸린 시간 표시, 끝에 오래 걸린 작업 순위
+callbacks_enabled = ansible.posix.profile_tasks

@@ -1,0 +1,18 @@
+[Unit]
+Description=Prometheus Node Exporter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=node_exporter
+Group=node_exporter
+# --collector.systemd: 서비스 상태(실패한 유닛 등)도 수집 → 5-3에서 경보에 사용
+ExecStart=/usr/local/bin/node_exporter --collector.systemd
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

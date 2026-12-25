@@ -1,0 +1,34 @@
+# DB 테이블별 행 수와 체크섬을 내 PC 에 기록한다 (복구 전후 비교용, 읽기만)
+# 사용: ansible-playbook db-snapshot.yml -K -e snapshot_name=restore-before
+#       ansible-playbook db-snapshot.yml -K -e snapshot_name=restore-after
+#       diff restore-before.txt restore-after.txt
+- name: DB 스냅숏 기록
+  hosts: db
+  become: true
+  gather_facts: false
+  vars:
+    snapshot_file: "{{ playbook_dir }}/{{ snapshot_name | default('db-snapshot') }}.txt"
+  tasks:
+    - name: 테이블별 행수와 체크섬 (restore-before.txt 와 같은 형식)
+      ansible.builtin.shell: |
+        for t in $(mariadb -N -e "SHOW TABLES FROM stockapp"); do
+          printf '%s %s %s\n' "$t" \
+            "$(mariadb -N -e "SELECT COUNT(*) FROM stockapp.$t")" \
+            "$(mariadb -N -e "CHECKSUM TABLE stockapp.$t" | awk '{print $2}')"
+        done
+      args:
+        executable: /bin/bash
+      register: snap
+      changed_when: false
+
+    - name: 내 PC 에 저장
+      ansible.builtin.copy:
+        content: "{{ snap.stdout }}\n"
+        dest: "{{ snapshot_file }}"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+
+    - name: 저장 위치
+      ansible.builtin.debug:
+        msg: "{{ snapshot_file }} ({{ snap.stdout_lines | length }}개 테이블)"

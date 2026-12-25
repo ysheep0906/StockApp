@@ -1,0 +1,63 @@
+# MariaDB 10.11 설치 → 데이터 폴더 권한 → 설정 2개 → 기동
+# 설정이 바뀔 때만 재시작한다 (내용이 같으면 재시작 없음)
+
+# 이미 설치된 서버에서는 설치 작업을 건너뛴다.
+# 프로필 설치(@mariadb:10.11/server)는 저장소의 최신판으로 올려 버리기 때문이다.
+# (check -v 에서 10.11.18 → 10.11.19 업그레이드 예정이 드러남. 패치는 별도 절차로 한다)
+- name: 설치된 MariaDB 모듈 확인 (읽기만 하므로 check 모드에서도 실행)
+  ansible.builtin.command: dnf -q module list --installed mariadb
+  register: mariadb_module
+  changed_when: false
+  failed_when: false          # 설치된 모듈이 없으면 dnf 가 1로 끝남 (새 서버)
+  check_mode: false
+
+- name: MariaDB 10.11 모듈 스트림의 server 프로필 설치 (새 서버에서만)
+  ansible.builtin.dnf:
+    name: "@mariadb:10.11/server"
+    state: present
+  when: mariadb_module.stdout is not search('^mariadb +10[.]11 ', multiline=True)
+
+- name: 데이터 폴더 소유자와 권한 (새 파일시스템은 root 소유로 만들어짐)
+  ansible.builtin.file:
+    path: "{{ mysql_mount }}"
+    state: directory
+    owner: mysql
+    group: mysql
+    mode: "0755"
+
+- name: stockapp용 MariaDB 설정
+  ansible.builtin.copy:
+    src: 90-stockapp.cnf
+    dest: /etc/my.cnf.d/90-stockapp.cnf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart mariadb
+
+- name: mariadb drop-in 폴더
+  ansible.builtin.file:
+    path: /etc/systemd/system/mariadb.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: 마운트가 없으면 MariaDB가 시작되지 않게 (빈 디스크에 새 DB가 생기는 사고 방지)
+  ansible.builtin.copy:
+    src: mariadb-override.conf
+    dest: /etc/systemd/system/mariadb.service.d/override.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - reload systemd
+    - restart mariadb
+
+- name: 바뀐 설정을 기동 전에 반영
+  ansible.builtin.meta: flush_handlers
+
+- name: MariaDB 기동, 부팅 시 자동 시작
+  ansible.builtin.systemd_service:
+    name: mariadb
+    enabled: true
+    state: started

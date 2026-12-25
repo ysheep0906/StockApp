@@ -1,0 +1,69 @@
+# node_exporter: 실행 파일 해시가 다를 때만 내려받아 설치 → 유닛 → 기동
+# 내려받은 파일은 공식 sha256sums.txt 로 검증하고, 설치 후 실행 파일 해시를 한 번 더 확인한다
+
+- name: 설치된 node_exporter 해시 확인
+  ansible.builtin.stat:
+    path: /usr/local/bin/node_exporter
+    checksum_algorithm: sha256
+  register: ne_bin
+
+- name: node_exporter 설치 (없거나 해시가 다를 때만)
+  when: not ne_bin.stat.exists or ne_bin.stat.checksum != node_exporter_sha256
+  block:
+    - name: 배포 파일 내려받기 (공식 sha256sums.txt 로 검증)
+      ansible.builtin.get_url:
+        url: "{{ node_exporter_base }}/{{ node_exporter_tar }}"
+        dest: "/tmp/{{ node_exporter_tar }}"
+        checksum: "sha256:{{ node_exporter_base }}/sha256sums.txt"
+        mode: "0644"
+
+    - name: 압축 풀기
+      ansible.builtin.unarchive:
+        src: "/tmp/{{ node_exporter_tar }}"
+        dest: /tmp
+        remote_src: true
+
+    - name: 실행 파일 배치
+      ansible.builtin.copy:
+        src: "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64/node_exporter"
+        dest: /usr/local/bin/node_exporter
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      notify: restart node_exporter
+
+- name: 설치된 실행 파일이 기대한 해시인지 확인
+  when: not ansible_check_mode
+  block:
+    - name: 해시 다시 읽기
+      ansible.builtin.stat:
+        path: /usr/local/bin/node_exporter
+        checksum_algorithm: sha256
+      register: ne_after
+
+    - name: 해시 비교
+      ansible.builtin.assert:
+        that: ne_after.stat.checksum == node_exporter_sha256
+        fail_msg: "node_exporter 해시가 기대값과 다릅니다 ({{ ne_after.stat.checksum }})."
+        quiet: true
+
+- name: 유닛 파일 (운영 중인 db 에서 가져온 그대로)
+  ansible.builtin.copy:
+    src: node_exporter.service
+    dest: /etc/systemd/system/node_exporter.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - reload systemd
+    - restart node_exporter
+
+- name: 바뀐 설정을 기동 전에 반영
+  ansible.builtin.meta: flush_handlers
+
+- name: node_exporter 기동, 부팅 시 자동 시작
+  ansible.builtin.systemd_service:
+    name: node_exporter
+    enabled: true
+    state: started

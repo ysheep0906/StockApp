@@ -1,0 +1,92 @@
+#!/bin/bash
+# 장애 분석용 진단 정보 수집 (Step 8-1)  위치: web, db 의 /usr/local/sbin/incident-collect
+# mon 의 분석 스크립트가 SSH 로 요청하면 실행된다 (opsdiag 계정, authorized_keys 의 command= 로 고정)
+#   - 인자를 받지 않는다. 수집 항목과 범위(오늘 0시부터, 단 최소 2시간)는 이 파일에 고정
+#   - 보기만 하는 명령만 쓴다
+#   - 비밀값으로 보이는 부분은 서버 밖으로 나가기 전에 가린다
+#   - 출력은 최대 60KB (로그 폭주 시 분석 비용 폭증 방지)
+# 수동 확인: sudo /usr/local/sbin/incident-collect | less
+set -uo pipefail     # -e 없음: 명령 하나가 실패해도 나머지는 수집한다
+export PATH=/usr/sbin:/usr/bin
+export LC_ALL=C.UTF-8
+# 수집 범위: 오늘 0시부터. 단 자정 직후에도 최소 2시간은 보도록 (00:30 이면 전날 22:30 부터)
+# 원인은 경보보다 한참 먼저 생기는 경우가 많아서 짧은 범위(30분)는 실제 장애에 맞지 않음 (Step 8-3)
+T_TODAY=$(date -d 'today 00:00' +%s)
+T_2H=$(date -d '2 hours ago' +%s)
+if [ "$T_2H" -lt "$T_TODAY" ]; then T_SINCE=$T_2H; AU_TS="yesterday"; else T_SINCE=$T_TODAY; AU_TS="today"; fi
+SINCE_TS=$(date -d "@$T_SINCE" '+%F %T')       # journalctl, 파일 로그 공통 기준
+SINCE="$SINCE_TS"
+MAX_BYTES=60000
+ROLE=$(hostname -s)
+
+section() {
+    local title=$1; shift
+    echo "===== $title"
+    timeout "${SECTION_TIMEOUT:-20}" "$@" 2>&1 || echo "(명령 실패 또는 결과 없음: 종료 코드 $?)"
+    echo
+}
+
+# 비밀값 가리기: API 키, DART 키, 웹훅, 토큰, 비밀번호 형태
+mask() {
+    sed -E \
+        -e 's/(sk-ant-[A-Za-z0-9]{0,6})[A-Za-z0-9_-]+/\1***/g' \
+        -e 's/(crtfc_key=)[^&[:space:]"]+/\1***/g' \
+        -e 's#(discord(app)?\.com/api/webhooks/)[^[:space:]"]+#\1***#g' \
+        -e 's/([Bb]earer[[:space:]]+)[A-Za-z0-9._~+\/=-]+/\1***/g' \
+        -e 's/((app_?key|app_?secret|secret|password|passwd|pwd|token|api_?key)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?)[^[:space:],"'"'"'&]+/\1***/Ig' \
+        -e 's#(mysql|mariadb)(\+[a-z]+)?://([^:/@[:space:]]+):[^@[:space:]]+@#\1\2://\3:***@#g'
+}
+
+collect() {
+    echo "### incident-collect host=$ROLE collected_at=$(date '+%F %T %Z') window=$SINCE_TS 부터"
+    echo
+    section "가동 시간과 부하"        uptime
+    section "실패한 서비스"            systemctl --failed --no-legend --no-pager
+    section "디스크 사용량"            df -hT -x tmpfs -x devtmpfs
+    section "inode 사용량"             df -i -x tmpfs -x devtmpfs
+    section "메모리"                   free -m
+    section "CPU 사용 상위 프로세스"   bash -c "ps -eo pid,user,pcpu,pmem,rss,etime,comm --sort=-pcpu | head -n 12"
+    section "메모리 사용 상위 프로세스" bash -c "ps -eo pid,user,pcpu,pmem,rss,etime,comm --sort=-rss | head -n 12"
+    section "경고 이상 로그 (수집 범위 안, 마지막 80줄)" \
+        bash -c "journalctl -p warning --since '$SINCE' --no-pager -o short-iso | tail -n 80"
+    section "커널 메모리 부족(OOM) 기록" \
+        bash -c "journalctl -k --since '$SINCE' --no-pager -o short-iso | grep -iE 'out of memory|oom|killed process' | tail -n 20"
+    # 오늘 전체 조회는 20초 제한에 걸린 적이 있어서 (Step 8-3) 이 항목만 60초까지 기다린다
+    SECTION_TIMEOUT=60
+    section "SELinux 거부 기록 ($AU_TS, 마지막 30줄)" \
+        bash -c "ausearch -m AVC,USER_AVC -ts $AU_TS -i 2>&1 | grep -v '^----' | tail -n 30"
+    SECTION_TIMEOUT=20
+    section "LVM 볼륨 그룹 여유" vgs
+    section "LVM 논리 볼륨" lvs -o lv_name,vg_name,lv_size
+
+    case "$ROLE" in
+    web)
+        section "서비스 상태" systemctl status nginx stockapp-api --no-pager -n 15
+        section "SELinux 설정 (httpd)" bash -c "getsebool -a | grep -E '^httpd_can_network_connect '"
+        section "데이터 디스크의 큰 폴더 상위 10개 (/var/www)" \
+            bash -c "du -xh --max-depth=3 /var/www 2>/dev/null | sort -rh | head -n 10"
+        section "Nginx 오류 로그 (마지막 40줄)" tail -n 40 /var/log/nginx/error.log
+        section "Nginx 접속 로그 중 5xx (마지막 20줄)" \
+            bash -c "awk '\$9 ~ /^5/' /var/log/nginx/access.log | tail -n 20"
+        section "앱 상태 확인 (로컬)" \
+            curl -s -m 5 -o /dev/null -w 'health HTTP %{http_code} %{time_total}s\n' http://127.0.0.1/api/health
+        section "대기 중인 포트" ss -tlnp
+        ;;
+    db)
+        section "서비스 상태" systemctl status mariadb --no-pager -n 20
+        section "MariaDB 서비스 로그 (journal, 수집 범위 안)" \
+            bash -c "journalctl -u mariadb --since '$SINCE' --no-pager -o short-iso | tail -n 40"
+        # MariaDB 는 오류 메시지를 journal 이 아니라 이 파일에 쓴다 (Step 8-3 S2 에서 발견)
+        section "MariaDB 오류 로그 파일 (수집 범위 안, 마지막 40줄)" \
+            bash -c "awk -v t='$SINCE_TS' 'substr(\$0, 1, 19) >= t' /var/log/mariadb/mariadb.log | tail -n 40"
+        section "데이터 디스크의 큰 폴더 상위 10개 (/var/lib/mysql)" \
+            bash -c "du -xh --max-depth=2 /var/lib/mysql 2>/dev/null | sort -rh | head -n 10"
+        section "MariaDB 접속 수" mariadb -N -e "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected','Threads_running','Max_used_connections')"
+        section "대기 중인 포트" ss -tlnp
+        ;;
+    esac
+}
+
+# 가린 뒤 크기 제한 (head -c 가 파이프를 닫아도 실패로 보지 않음)
+collect | mask | head -c "$MAX_BYTES"
+exit 0

@@ -1,0 +1,31 @@
+# db 서버 전용 값 (비밀값 없음)
+
+# 디스크
+data_disk: /dev/nvme0n2        # 데이터 디스크 (nvme0n1 = OS)
+data_vg: vg_data
+mysql_lv: lv_mysql
+mysql_lv_size: 8188m           # 처음 만들 때 80%VG = 2047 extents. 축소는 하지 않음
+mysql_mount: /var/lib/mysql
+
+# 방화벽 (NIC와 존 연결은 템플릿에서 NetworkManager로 설정됨)
+svc_if: ens160                 # → public 존
+mgmt_if: ens192                # → mgmt 존
+db_fw_rules:
+  - zone: public               # 3306은 web만
+    rule: 'rule family="ipv4" source address="{{ ip_web_svc }}/32" port port="3306" protocol="tcp" accept'
+  - zone: mgmt                 # backup의 SSH pull
+    rule: 'rule family="ipv4" source address="{{ ip_backup_mgmt }}/32" service name="ssh" accept'
+  - zone: mgmt                 # mon의 node_exporter 수집
+    rule: 'rule family="ipv4" source address="{{ ip_mon_mgmt }}/32" port port="9100" protocol="tcp" accept'
+
+# 서비스 계정 (UID = GID 고정. 백업 파일의 소유자가 숫자로 저장되므로 재구축 후에도 같아야 함)
+db_service_accounts:
+  - { name: node_exporter, uid: 996, home: /home/node_exporter, shell: /sbin/nologin, create_home: false }
+  - { name: bkpull,        uid: 995, home: /home/bkpull,        shell: /bin/bash,     create_home: true }
+  - { name: opsdiag,       uid: 994, home: /home/opsdiag,       shell: /bin/bash,     create_home: true }
+
+# 운영 스크립트 (sha256 = 저장소 최신본. 다른 파일이 들어가면 배포 전에 멈춤)
+db_ops_scripts:
+  - { src: stockapp-backup,  dest: /usr/local/sbin/stockapp-backup,  mode: "0700", sha256: c5244f57e8fd0e5b8c8fbed241e12d66feb205e9eaccb9fc31f4633924969cfe }
+  - { src: incident-collect, dest: /usr/local/sbin/incident-collect, mode: "0700", sha256: c858af02c33249f461b26175d7e6adf426de74c99d9dcfeac04727b3a3bbbc78 }
+  - { src: bkpull-rsync,     dest: /usr/local/bin/bkpull-rsync,      mode: "0755", sha256: 356f99d8d0e75df36c4dd0b0dc5f68f301f1793c57a891f649f9bc7b625e2c30 }
